@@ -220,7 +220,7 @@ dialog h3{margin:0 0 12px;font-size:18px}
 <dialog id="aidlg"><h3 id="aiT">AIに相談</h3><div id="aiOut"></div>
   <div class="foot"><button class="btn" id="aiAdd" onclick="aiAppend()">メモに追記</button><span class="row"><button class="btn" onclick="aiCopy()">コピー</button><button class="btn p" onclick="aidlg.close()">閉じる</button></span></div></dialog>
 
-<dialog id="askD"><form method="dialog"><div id="askMsg"></div><input id="askIn" style="margin-top:10px">
+<dialog id="askD"><form method="dialog"><div id="askMsg" style="white-space:pre-wrap"></div><input id="askIn" style="margin-top:10px">
   <div class="foot" style="justify-content:flex-end;flex-direction:row-reverse"><button class="btn p" value="ok" id="askOk">OK</button><button class="btn" value="cancel">キャンセル</button></div></form></dialog>
 
 <script>
@@ -283,7 +283,7 @@ function ask(msg,input=null,ok='OK'){const d=document.getElementById('askD'),i=d
 const snap=()=>{undoBuf=JSON.stringify(db.items)};
 function undo(){if(!undoBuf)return;db.items=JSON.parse(undoBuf);undoBuf=null;save();toast('元に戻しました')}
 function save(){
-  if(mode==='local'){if(LS){try{LS.setItem(KEY,JSON.stringify(db))}catch(e){toast('端末の保存容量がいっぱいです。写真を減らすか書き出してください')}}else toast('この画面では保存できません。「データ」から書き出してください');render();return}
+  if(mode==='local'){if(LS){try{LS.setItem(KEY,JSON.stringify(db));ghDirty()}catch(e){toast('端末の保存容量がいっぱいです。写真を減らすか書き出してください')}}else toast('この画面では保存できません。「データ」から書き出してください');render();return}
   if(mode!=='cloud'){toast('同期が完了していないため保存できません。接続を確認してください');render();return}
   const cur=new Map(db.items.map(i=>[i.id,JSON.stringify(i)])),ops=[];
   for(const[id,j]of cur)if(synced.get(id)!==j)ops.push(()=>col.doc(id).set(JSON.parse(j)));
@@ -295,9 +295,43 @@ function save(){
 }
 function syncLabel(){const s=document.getElementById('sync');
   const L={loading:slow?'接続できません（再読み込みを）':'読み込み中…',cloud:'☁ 同期済み',cache:slow?'オフライン：閲覧のみ':'同期中…',local:'この端末に保存',error:'同期が切れました（閲覧のみ）'};
-  s.textContent=L[mode];s.className=(mode==='error'||slow&&mode!=='cloud'||(mode==='local'&&!LS))?'bad':''}
+  const g=mode==='local'&&GH.token?{busy:'☁ 同期中…',ok:'☁ GitHubに保存済み',err:'☁ バックアップ未完了'}[ghState]||(GH.dirty?'☁ 同期待ち':'☁ GitHubに保存済み'):null;
+  s.textContent=g||L[mode];s.className=(mode==='error'||slow&&mode!=='cloud'||(mode==='local'&&!LS)||(g&&ghState==='err'))?'bad':''}
+/* ---- GitHub（非公開リポジトリ）へのバックアップ・端末間同期 ---- */
+const GHK='jibun-techo-gh',GHF='jibun-techo.json';
+let GH={};try{GH=JSON.parse(LS?.getItem(GHK)||'{}')}catch(e){GH={}}
+let ghState='',ghTimer=null,ghRun=null,ghMsg='';
+function ghPut(){try{LS?.setItem(GHK,JSON.stringify(GH))}catch(e){}}
+function ghDirty(){if(!GH.token)return;GH.dirty=true;ghPut();clearTimeout(ghTimer);ghTimer=setTimeout(()=>ghSync(),15000)}
+const b64e=s=>{const b=new TextEncoder().encode(s);let r='';for(let i=0;i<b.length;i+=0x8000)r+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));return btoa(r)};
+const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)));
+async function ghApi(path,opt={}){const r=await fetch(`https://api.github.com/repos/${GH.repo}/contents/${path}`,{...opt,cache:'no-store',headers:{Authorization:'Bearer '+GH.token,Accept:opt.raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(opt.body?{'Content-Type':'application/json'}:{})}});
+  if(r.status===404&&!opt.body)return null;if(!r.ok){const e=new Error('http');e.status=r.status;throw e}return opt.raw?r.text():r.json()}
+async function ghPush(sha){const j=await ghApi(GHF,{method:'PUT',body:JSON.stringify({message:'backup '+new Date().toISOString(),content:b64e(JSON.stringify(db)),...(sha?{sha}:{})})});
+  GH.sha=j.content.sha;GH.dirty=false;GH.at=new Date().toISOString();ghPut()}
+async function ghPull(meta){const t=meta.content?b64d(meta.content):await ghApi(GHF,{raw:true});const d=JSON.parse(t);if(!Array.isArray(d.items))throw new Error('format');
+  snap();db=d;LS?.setItem(KEY,JSON.stringify(db));GH.sha=meta.sha;GH.dirty=false;GH.at=new Date().toISOString();ghPut()}
+function ghSync(force){if(mode!=='local'||!GH.token||!LS)return Promise.resolve();if(ghRun)return ghRun;clearTimeout(ghTimer);
+  ghState='busy';ghMsg='';syncLabel();
+  ghRun=(async()=>{try{const meta=await ghApi(GHF);
+      if(!meta){await ghPush()}
+      else if(meta.sha===GH.sha){if(GH.dirty||force==='push')await ghPush(meta.sha)}
+      else if(force==='push'){await ghPush(meta.sha)}
+      else if(!GH.dirty||force==='pull'){await ghPull(meta);toast('別の端末の最新データを読み込みました',[['元に戻す','undo()']])}
+      else{ghState='';ghRun=null;
+        if(await ask('別の端末でもデータが更新されています。どちらを残しますか？\n「クラウドを読み込む」：別の端末の内容に置き換え\n「キャンセル」：この端末の内容でクラウドを上書き',null,'クラウドを読み込む'))return ghSync('pull');return ghSync('push')}
+      ghState='ok'}
+    catch(e){ghState='err';ghMsg=e.status===401?'トークンが無効か期限切れです。作り直して接続し直してください':e.status===403||e.status===404?'リポジトリにアクセスできません。リポジトリ名とトークンの権限を確認してください':e.status===409||e.status===422?'同時に更新されたため、もう一度同期してください':navigator.onLine===false?'オフラインのため、つながったら自動で同期します':'同期に失敗しました（'+(e.status||e.message)+'）'}
+    finally{ghRun=null;render()}})();return ghRun}
+async function ghConnect(){const repo=document.getElementById('ghRepo').value.trim(),token=document.getElementById('ghTok').value.trim();
+  if(!/^[\w.-]+\/[\w.-]+$/.test(repo)||!token){toast('リポジトリ名とトークンを入れてください');return}
+  GH={repo,token,dirty:db.items.length>0};ghPut();await ghSync();
+  if(ghState==='err'){toast(ghMsg);GH={};ghPut();ghState='';render()}else toast('GitHubと接続しました。以後、変更は自動で保存されます')}
+async function ghDisconnect(){if(await ask('この端末のGitHub接続を解除します（GitHub上のバックアップは残ります）。よろしいですか？',null,'解除する')){GH={};ghPut();ghState='';render();toast('接続を解除しました')}}
+addEventListener('visibilitychange',()=>{if(!GH.token)return;if(document.visibilityState==='visible')ghSync();else if(GH.dirty)ghSync()});
+addEventListener('online',()=>{if(GH.token&&GH.dirty)ghSync()});
 async function init(){
-  if(!window.claude?.use){mode='local';try{db=JSON.parse(LS?.getItem(KEY)||'{"items":[]}')}catch(e){db={items:[]}}render();return}
+  if(!window.claude?.use){mode='local';try{db=JSON.parse(LS?.getItem(KEY)||'{"items":[]}')}catch(e){db={items:[]}}render();ghSync();return}
   claude.use('dictation').then(d=>{if(!d)return;DICT=d;
     d.onFinal(({text})=>{const el=document.getElementById(micId);if(el){el.value+=text;el.dispatchEvent(new Event('input'))}});
     d.onState(({state})=>{document.querySelectorAll('.mic').forEach(b=>b.classList.toggle('on',state==='listening'&&b===micBtn))});render()}).catch(()=>{});
@@ -464,7 +498,23 @@ V.data=()=>`<div class="box" style="max-width:720px"><h3>${ic(P.gear)} データ
  <p class="note">${mode==='local'?'データはこの端末（このブラウザ）の中だけに保存され、外部には送られません。アプリを削除したりブラウザのデータを消したりすると消えるため、ときどき書き出してください。機種変更や別の端末へ移すときは、書き出したJSONを移した先で読み込みます。':'データはあなた専用の領域（他の人は見られません）に保存され、PCとスマホで同期します。念のため、ときどき書き出しておくと安心です。'}</p>
  <div class="row"><button class="btn" onclick="exportJSON()">JSONで書き出し</button><label class="btn" style="display:inline-flex;align-items:center">JSONを読み込み<input type="file" accept=".json,application/json" hidden onchange="importJSON(this.files[0])"></label><button class="btn" onclick="exportICS()">予定を .ics で書き出し</button></div>
  <p class="note">.ics はGoogleカレンダー・Outlook・iPhoneのカレンダーに取り込めます（繰り返し予定も含む）。取り込んだ側の通知機能でリマインドできます。</p>
- <p class="note">達成の写真は縮小してデータの中に保存されます。登録件数：やりたいこと ${wishes().length}件／予定 ${events().length}件／人 ${precs().length}件</p></div>`;
+ <p class="note">達成の写真は縮小してデータの中に保存されます。登録件数：やりたいこと ${wishes().length}件／予定 ${events().length}件／人 ${precs().length}件</p></div>
+ ${mode==='local'?ghBox():''}`;
+function ghBox(){const at=GH.at?new Date(GH.at).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'—';
+  return GH.token?`<div class="box" style="max-width:720px;margin-top:16px"><h3>☁ GitHubに自動バックアップ（接続中）</h3>
+  <p class="note">保存先：${esc(GH.repo)}（非公開）／最終同期：${at}${GH.dirty?'（未送信の変更あり）':''}</p>
+  ${ghMsg?`<p class="note" style="color:var(--warn-ink,#b4541a)">${esc(ghMsg)}</p>`:''}
+  <p class="note">変更すると約15秒後と、アプリを閉じたときに自動で保存します。開いたときは他の端末の変更を読み込みます。GitHubには毎回の版が履歴として残ります。</p>
+  <div class="row"><button class="btn" onclick="ghSync().then(()=>toast(ghState==='ok'?'同期しました':ghMsg))">今すぐ同期</button><button class="btn" onclick="ghDisconnect()">接続を解除</button></div></div>`
+  :`<div class="box" style="max-width:720px;margin-top:16px"><h3>☁ GitHubに自動バックアップ</h3>
+  <p class="note">GitHubの非公開リポジトリにデータを保存し、PC・スマホ間でも同期できます。端末ごとに一度だけ接続してください。</p>
+  <ol class="note" style="padding-left:1.2em;line-height:1.8"><li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHubのトークン作成画面</a>を開く</li>
+  <li>Repository access：<b>Only select repositories</b> で <b>jibun-techo-data</b> だけを選ぶ</li>
+  <li>Permissions：<b>Contents</b> を <b>Read and write</b> にする（他は不要）</li>
+  <li>有効期限を選んで作成し、表示されたトークン（github_pat_…）を下に貼り付ける</li></ol>
+  <div class="row" style="flex-wrap:wrap"><input id="ghRepo" value="${esc(GH.repo||'Jun-lxlx/jibun-techo-data')}" placeholder="ユーザー名/リポジトリ名" style="flex:1;min-width:200px">
+  <input id="ghTok" type="password" autocomplete="off" placeholder="トークン（github_pat_…）" style="flex:2;min-width:220px"><button class="btn p" onclick="ghConnect()">接続</button></div>
+  <p class="note">トークンはこの端末の中だけに保存されます。期限が切れたら作り直して接続し直してください。</p></div>`}
 
 function cardClick(e,id){if(swiped)return;openForm(id)}
 function done(id){const i=get(id);if(!i)return;snap();i.status='done';i.doneAt=TODAY;save();confetti();
