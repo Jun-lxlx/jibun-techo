@@ -508,7 +508,7 @@ function ghBox(){const at=GH.at?new Date(GH.at).toLocaleString('ja-JP',{month:'n
   <div class="row"><button class="btn" onclick="ghSync().then(()=>toast(ghState==='ok'?'同期しました':ghMsg))">今すぐ同期</button><button class="btn" onclick="ghDisconnect()">接続を解除</button></div></div>`
   :`<div class="box" style="max-width:720px;margin-top:16px"><h3>☁ GitHubに自動バックアップ</h3>
   <p class="note">GitHubの非公開リポジトリにデータを保存し、PC・スマホ間でも同期できます。端末ごとに一度だけ接続してください。</p>
-  <ol class="note" style="padding-left:1.2em;line-height:1.8"><li><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHubのトークン作成画面</a>を開く</li>
+  <ol class="note" style="padding-left:1.2em;line-height:1.8"><li><a href="https://github.com/settings/personal-access-tokens/new?name=jibun-techo-backup&description=%E3%81%98%E3%81%B6%E3%82%93%E6%89%8B%E5%B8%B3%E3%81%AE%E3%83%90%E3%83%83%E3%82%AF%E3%82%A2%E3%83%83%E3%83%97&target_name=Jun-lxlx&expires_in=365&contents=write" target="_blank" rel="noopener">GitHubのトークン作成画面</a>を開く</li>
   <li>Repository access：<b>Only select repositories</b> で <b>jibun-techo-data</b> だけを選ぶ</li>
   <li>Permissions：<b>Contents</b> を <b>Read and write</b> にする（他は不要）</li>
   <li>有効期限を選んで作成し、表示されたトークン（github_pat_…）を下に貼り付ける</li></ol>
