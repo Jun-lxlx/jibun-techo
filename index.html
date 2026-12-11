@@ -7,7 +7,10 @@
 <meta name="claude:search" content="個人用の手帳アプリ。保留・延期した用事、粒度別（数日中〜生涯で1度は）のやりたいことリスト、週間予定と繰り返し予定、会う人の記録と誕生日、達成の写真アルバムと振り返りを管理する。薄緑のやわらかい配色と丸ゴシックのカード型画面で、1行入力・音声入力・AIによる分解や週末プラン提案に対応。バケットリスト、ToDo、予定表、日記に近い。">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<meta name="theme-color" content="#e3f3d8">
+<meta name="theme-color" content="#112018">
+<script>/* 配色：既定はダーク、設定でライトに切替（端末ごとに保存） */
+function applyTheme(t){document.documentElement.dataset.theme=t;document.querySelector('meta[name=theme-color]')?.setAttribute('content',t==='light'?'#e3f3d8':'#112018')}
+try{applyTheme(localStorage.getItem('jibun-techo-theme')||'dark')}catch(e){applyTheme('dark')}</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="じぶん手帳">
@@ -225,7 +228,7 @@ dialog h3{margin:0 0 12px;font-size:18px}
   <div class="foot"><button class="btn" id="aiAdd" onclick="aiAppend()">メモに追記</button><span class="row"><button class="btn" onclick="aiCopy()">コピー</button><button class="btn p" onclick="aidlg.close()">閉じる</button></span></div></dialog>
 
 <dialog id="askD"><form method="dialog"><div id="askMsg" style="white-space:pre-wrap"></div><input id="askIn" style="margin-top:10px">
-  <div class="foot" style="justify-content:flex-end;flex-direction:row-reverse"><button class="btn p" value="ok" id="askOk">OK</button><button class="btn" value="cancel">キャンセル</button></div></form></dialog>
+  <div class="foot" style="justify-content:flex-end;flex-direction:row-reverse"><button class="btn p" value="ok" id="askOk">OK</button><button class="btn" value="cancel" id="askNo">キャンセル</button></div></form></dialog>
 
 <dialog id="sdlg"><h3>共有用に出力</h3>
   <div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"><label class="note">参加者の表記
@@ -289,7 +292,7 @@ const precs=()=>db.items.filter(i=>i.kind==='person');
 
 function toast(m,acts=[]){const t=document.getElementById('toast');t.innerHTML=`<span>${esc(m)}</span>`+acts.map(([l,f])=>`<button onclick="document.getElementById('toast').classList.remove('on');${f}">${esc(l)}</button>`).join('');
   t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),acts.length?6000:2600)}
-function ask(msg,input=null,ok='OK'){const d=document.getElementById('askD'),i=document.getElementById('askIn');
+function ask(msg,input=null,ok='OK',no='キャンセル'){document.getElementById('askNo').textContent=no;const d=document.getElementById('askD'),i=document.getElementById('askIn');
   document.getElementById('askMsg').textContent=msg;document.getElementById('askOk').textContent=ok;i.hidden=input===null;i.value=input??'';
   d.returnValue='';d.showModal();if(input!==null)i.focus();
   return new Promise(res=>{d.onclose=()=>res(d.returnValue==='ok'?(input===null?true:i.value):null)})}
@@ -526,7 +529,11 @@ V.review=()=>{const n=new Date(),y=n.getFullYear();
   ${photos.length?`<h2>${ic(P.spark)} 思い出アルバム</h2><div class="album">${photos.map(i=>`<figure onclick="doneNote('${i.id}')"><img src="${i.photo}" alt="${esc(i.title)}"><figcaption><b>${esc(i.title)}</b><br><span class="note">${fmt(i.doneAt)}</span></figcaption></figure>`).join('')}</div>`:''}
   <h2>達成したこと</h2><div class="box">${dn.map(i=>`<div class="sug" style="align-items:flex-start;border-bottom:1px dashed var(--line);padding:8px 0"><div><b>${esc(i.title)}</b> <span class="note">${fmt(i.doneAt)}・${HL[i.horizon]||''}</span>${i.doneNote?`<div class="cm">${esc(i.doneNote)}</div>`:''}</div>
    <span class="row nw"><button class="btn sm" onclick="doneNote('${i.id}')">${i.doneNote||i.photo?'記録を見る':'ひとこと・写真'}</button><button class="btn sm" onclick="undone('${i.id}')">戻す</button></span></div>`).join('')||empty('この期間に達成したものはまだありません。小さなことからどうぞ')}</div>`};
-V.data=()=>`<div class="box" style="max-width:720px"><h3>${ic(P.gear)} データとバックアップ</h3>
+function setTheme(t){applyTheme(t);try{localStorage.setItem('jibun-techo-theme',t)}catch(e){}render()}
+V.data=()=>`<div class="box" style="max-width:720px;margin-bottom:16px"><h3>🎨 表示</h3>
+ <div class="seg" style="max-width:320px">${[['dark','ダーク'],['light','ライト']].map(([k,l])=>`<button class="${(document.documentElement.dataset.theme||'dark')===k?'on':''}" onclick="setTheme('${k}')">${l}</button>`).join('')}</div>
+ <p class="note">この端末での配色です。データには影響しません。</p></div>
+ <div class="box" style="max-width:720px"><h3>${ic(P.gear)} データとバックアップ</h3>
  <p class="note">${mode==='local'?'データはこの端末（このブラウザ）の中だけに保存され、外部には送られません。アプリを削除したりブラウザのデータを消したりすると消えるため、ときどき書き出してください。機種変更や別の端末へ移すときは、書き出したJSONを移した先で読み込みます。':'データはあなた専用の領域（他の人は見られません）に保存され、PCとスマホで同期します。念のため、ときどき書き出しておくと安心です。'}</p>
  <div class="row"><button class="btn" onclick="exportJSON()">JSONで書き出し</button><label class="btn" style="display:inline-flex;align-items:center">JSONを読み込み<input type="file" accept=".json,application/json" hidden onchange="importJSON(this.files[0])"></label><button class="btn" onclick="exportICS()">予定を .ics で書き出し</button></div>
  <p class="note">.ics はGoogleカレンダー・Outlook・iPhoneのカレンダーに取り込めます（繰り返し予定も含む）。取り込んだ側の通知機能でリマインドできます。</p>
@@ -727,6 +734,18 @@ function go(k){tab=k;location.hash=k;closeMenu();render();scrollTo(0,0)}
 addEventListener('hashchange',()=>{let k=location.hash.slice(1);if(k==='done')k='review';if(V[k]&&k!==tab){tab=k;render()}});
 NARROW.addEventListener('change',render);
 document.getElementById('gear').innerHTML=ic(P.gear);document.getElementById('fab').innerHTML=ic(P.plus,28);
+/* ---- ポップアップの外をタップして閉じる（入力中ならやさしく確認） ---- */
+const dlgVals=d=>JSON.stringify([...d.querySelectorAll('input,textarea,select')].map(e=>e.type==='checkbox'||e.type==='radio'?e.checked:e.type==='file'?e.files.length:e.value));
+const _showModal=HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal=function(){_showModal.call(this);this._v=dlgVals(this);this._d0=null};
+const DIRTY_CHECK=new Set(['qdlg','dlg','pdlg','ddlg']);
+document.querySelectorAll('dialog').forEach(d=>{
+  const out=e=>{const r=d.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom};
+  d.addEventListener('pointerdown',e=>{d._d0=e.target===d&&out(e)});
+  d.addEventListener('click',async e=>{if(!d._d0||e.target!==d||!out(e))return;d._d0=null;
+    if(d.id==='askD'){d.close('cancel');return}
+    if(DIRTY_CHECK.has(d.id)&&dlgVals(d)!==d._v&&!await ask('まだ保存していない入力があります。\n閉じると、この入力は消えてしまいます。',null,'閉じる','入力をつづける'))return;
+    d.close()})});
 if(tab==='done')tab='review';if(!V[tab])tab='home';
 render();init();
 if('serviceWorker'in navigator&&!window.claude&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
