@@ -196,13 +196,17 @@ dialog h3{margin:0 0 12px;font-size:18px}
   <div class="fl"><span>メモ</span><div class="row nw" style="align-items:flex-start"><textarea name="memo" id="f_memo" rows="3"></textarea><button type="button" class="ib mic" hidden onclick="mic(this,'f_memo')" aria-label="音声入力"></button></div></div>
   <p class="note" id="dlgNote"></p>
   <div class="foot"><button type="button" class="btn danger" id="delBtn" onclick="delCur()">削除</button>
-    <span class="row"><button type="button" class="btn" onclick="dlg.close()">キャンセル</button><button class="btn p">保存</button></span></div>
+    <span class="row"><button type="button" class="btn" id="shareBtn" onclick="openShare()">共有用に出力</button><button type="button" class="btn" onclick="dlg.close()">キャンセル</button><button class="btn p">保存</button></span></div>
 </form>
 <datalist id="cats"></datalist><datalist id="people"></datalist></dialog>
 
 <dialog id="pdlg"><h3 id="pT">人</h3>
-  <div class="fl"><span>名前</span><input id="p_name" autocomplete="off"></div>
+  <div class="fl"><span>あだ名（画面の表示名・予定の参加者名）</span><input id="p_name" autocomplete="off"></div>
+  <div class="fl"><span>フルネーム（漢字）</span><div class="row nw"><input id="p_sei" placeholder="姓" autocomplete="off"><input id="p_mei" placeholder="名" autocomplete="off"></div></div>
+  <div class="fl"><span>ふりがな</span><div class="row nw"><input id="p_seiK" placeholder="せい" autocomplete="off"><input id="p_meiK" placeholder="めい" autocomplete="off"></div></div>
   <div class="fl"><span>誕生日（年が不明なら仮の年で可）</span><input type="date" id="p_bd"></div>
+  <div class="fl"><span>関係・ステータス（例：友人／家族／ゴルフ仲間）</span><input id="p_rel" list="rels" autocomplete="off"><datalist id="rels"></datalist></div>
+  <div class="fl"><span>連絡先（任意）</span><input id="p_contact" autocomplete="off"></div>
   <div class="fl"><span>会いたい頻度の目標</span><select id="p_freq"></select></div>
   <div class="fl"><span>好きなもの・苦手なもの</span><input id="p_likes"></div>
   <div class="fl"><span>前回話したこと・次に話したいこと</span><textarea id="p_talk" rows="2"></textarea></div>
@@ -222,6 +226,15 @@ dialog h3{margin:0 0 12px;font-size:18px}
 
 <dialog id="askD"><form method="dialog"><div id="askMsg" style="white-space:pre-wrap"></div><input id="askIn" style="margin-top:10px">
   <div class="foot" style="justify-content:flex-end;flex-direction:row-reverse"><button class="btn p" value="ok" id="askOk">OK</button><button class="btn" value="cancel">キャンセル</button></div></form></dialog>
+
+<dialog id="sdlg"><h3>共有用に出力</h3>
+  <div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:10px"><label class="note">参加者の表記
+    <select id="sMode" onchange="shareUpd()"><option value="nick">あだ名</option><option value="sei">苗字</option><option value="full">フルネーム</option></select></label>
+    <label class="note"><input type="checkbox" id="sSan" checked onchange="shareUpd()"> 苗字・フルネームにさんを付ける</label>
+    <label class="note"><input type="checkbox" id="sMemo" onchange="shareUpd()"> メモも含める</label></div>
+  <textarea id="sOut" rows="8" style="width:100%"></textarea>
+  <p class="note">苗字・フルネームが未登録の人は、あだ名で出力します。文面はここで直接直せます。</p>
+  <div class="foot"><button class="btn" onclick="sdlg.close()">閉じる</button><span class="row"><button class="btn" onclick="shareCopy()">コピー</button><button class="btn p" id="sShare" onclick="shareSend()">共有…</button></span></div></dialog>
 
 <script>
 const KEY='jibun-techo-v1';
@@ -328,10 +341,28 @@ async function ghConnect(){const repo=document.getElementById('ghRepo').value.tr
   GH={repo,token,dirty:db.items.length>0};ghPut();await ghSync();
   if(ghState==='err'){toast(ghMsg);GH={};ghPut();ghState='';render()}else toast('GitHubと接続しました。以後、変更は自動で保存されます')}
 async function ghDisconnect(){if(await ask('この端末のGitHub接続を解除します（GitHub上のバックアップは残ります）。よろしいですか？',null,'解除する')){GH={};ghPut();ghState='';render();toast('接続を解除しました')}}
+/* ---- 端末内の日次自動バックアップ（IndexedDB、直近30日分） ---- */
+const BK_KEEP=30;let bkDB=null;
+function bkOpen(){return bkDB??=new Promise((res,rej)=>{const r=indexedDB.open('jibun-techo-bk',1);r.onupgradeneeded=()=>r.result.createObjectStore('snaps',{keyPath:'day'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+async function bkTx(m,f){const d=await bkOpen();return new Promise((res,rej)=>{const t=d.transaction('snaps',m),q=f(t.objectStore('snaps'));t.oncomplete=()=>res(q?.result);t.onerror=()=>rej(t.error)})}
+async function bkPut(day){await bkTx('readwrite',s=>s.put({day,at:new Date().toISOString(),n:db.items.length,data:JSON.stringify(db)}))}
+async function bkDaily(){if(mode!=='local'||!db.items.length||!window.indexedDB)return;
+  try{const has=await bkTx('readonly',s=>s.get(TODAY));if(has)return;await bkPut(TODAY);
+    const all=(await bkTx('readonly',s=>s.getAllKeys())).sort();const old=all.slice(0,Math.max(0,all.length-BK_KEEP));if(old.length)await bkTx('readwrite',s=>{old.forEach(k=>s.delete(k))})}catch(e){}}
+async function bkList(){const el=document.getElementById('bkList');if(!el)return;
+  try{const all=(await bkTx('readonly',s=>s.getAll())).sort((a,b)=>b.day.localeCompare(a.day));
+    el.innerHTML=all.length?all.map(b=>`<div class="sug"><span>${esc(b.day)}<span class="note">（${b.n}件）</span></span><button class="btn sm" onclick="bkRestore('${esc(b.day)}')">この時点に戻す</button></div>`).join(''):empty('まだありません（明日以降、開くたびに1日1回作られます）')}
+  catch(e){el.innerHTML=empty('この端末ではバックアップ領域が使えません')}}
+async function bkRestore(day){const b=await bkTx('readonly',s=>s.get(day));if(!b)return;
+  if(!await ask(`${day} 時点のデータ（${b.n}件）に戻します。いまのデータ（${db.items.length}件）は「復元前」として保存しておくので、あとで戻せます。よろしいですか？`,null,'戻す'))return;
+  const d=JSON.parse(b.data);if(!Array.isArray(d.items))return;
+  const t=new Date();await bkPut(`${TODAY} 復元前 ${pad(t.getHours())}:${pad(t.getMinutes())}`);
+  snap();db=d;save();toast('戻しました',[['元に戻す','undo()']]);bkList()}
+addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')bkDaily()});
 addEventListener('visibilitychange',()=>{if(!GH.token)return;if(document.visibilityState==='visible')ghSync();else if(GH.dirty)ghSync()});
 addEventListener('online',()=>{if(GH.token&&GH.dirty)ghSync()});
 async function init(){
-  if(!window.claude?.use){mode='local';try{db=JSON.parse(LS?.getItem(KEY)||'{"items":[]}')}catch(e){db={items:[]}}render();ghSync();return}
+  if(!window.claude?.use){mode='local';try{db=JSON.parse(LS?.getItem(KEY)||'{"items":[]}')}catch(e){db={items:[]}}render();bkDaily();ghSync();return}
   claude.use('dictation').then(d=>{if(!d)return;DICT=d;
     d.onFinal(({text})=>{const el=document.getElementById(micId);if(el){el.value+=text;el.dispatchEvent(new Event('input'))}});
     d.onState(({state})=>{document.querySelectorAll('.mic').forEach(b=>b.classList.toggle('on',state==='listening'&&b===micBtn))});render()}).catch(()=>{});
@@ -380,11 +411,12 @@ function wishCard(it){const hold=it.status==='hold',h=HM[it.horizon]||HM.month;
   <button class="more" title="その他の操作" aria-label="その他の操作" onclick="event.stopPropagation();openMenu(this,'${it.id}')">${ic(P.dots)}</button></div>`}
 function evRow(o,{date=false,time=true}={}){
   return `<div class="ev ${o.odate<TODAY?'past':''}" onclick="openForm('${o.id}')"><div class="ct">${date?`<span class="evd">${fmt(o.odate)}</span> `:''}${time&&o.time?`<span class="evd">${esc(o.time)}${o.end?'–'+esc(o.end):''}</span> `:''}${esc(o.title)}${o.repeat?` <span title="${REPL[o.repeat]}" style="color:var(--sub)">${ic(P.rep,13)}</span>`:''}</div>
-  ${o.person||o.place?`<div class="cm">${o.person?ic(P.user,12)+' '+esc(o.person)+'　':''}${o.place?ic(P.pin,12)+' '+esc(o.place):''}</div>`:''}</div>`}
+  ${o.person||o.place?`<div class="cm">${o.person?ic(P.user,12)+' '+esc(pShort(o))+'　':''}${o.place?ic(P.pin,12)+' '+esc(o.place):''}</div>`:''}</div>`}
+function pShort(o){const ps=persons(o);return ps.length>5?`${ps.slice(0,2).join('、')}、他${ps.length-2}名`:ps.join('、')}
 const postBtn=o=>o.odate>=TODAY?`<button class="lnk" onclick="evToHold('${o.id}','${o.odate}')">延期して保留へ</button>`:'';
 function personCard(p){const r=p.rec||{};
   return `<div class="card" data-name="${esc(p.name)}" onclick="openPerson(this.dataset.name)"><div class="av" style="background:${avColor(p.name)}">${esc([...p.name][0])}</div>
-  <div class="cb"><div class="ct">${esc(p.name)}</div><div>${p.last?`<span class="chip">${days(p.last,TODAY)}日前に会った</span>`:'<span class="chip">会った記録なし</span>'}${p.next?`<span class="chip">次 ${fmt(p.next)}</span>`:''}
+  <div class="cb"><div class="ct">${esc(p.name)}</div><div>${r.rel?`<span class="chip">${esc(r.rel)}</span>`:''}${p.last?`<span class="chip">${days(p.last,TODAY)}日前に会った</span>`:'<span class="chip">会った記録なし</span>'}${p.next?`<span class="chip">次 ${fmt(p.next)}</span>`:''}
   ${p.freq?`<span class="chip ${p.overdue?'w':''}">${FREQL[p.freq]}${p.overdue?'・そろそろ会いたい':''}</span>`:''}${p.bd&&days(TODAY,p.bd)<=30?`<span class="chip h">${ic(P.cake,12)}誕生日 ${fmt(p.bd)}</span>`:''}</div>
   ${r.likes?`<div class="cm">好き：${esc(r.likes)}</div>`:''}${r.talk?`<div class="cm">話題：${esc(clip(r.talk,50))}</div>`:''}</div></div>`}
 const HERO=`<svg viewBox="0 0 160 96" width="170" aria-hidden="true"><ellipse cx="80" cy="88" rx="72" ry="9" fill="var(--accs)"/><path d="M80 86V52" stroke="var(--h2)" stroke-width="4" stroke-linecap="round"/><path d="M80 60c0-15-12-23-29-23 0 15 12 23 29 23z" fill="var(--h3)"/><path d="M80 54c0-15 12-23 29-23 0 15-12 23-29 23z" fill="var(--h2)"/><circle cx="130" cy="20" r="10" fill="#f2d46b"/><circle cx="36" cy="26" r="4" fill="#f4a261" opacity=".6"/></svg>`;
@@ -499,7 +531,9 @@ V.data=()=>`<div class="box" style="max-width:720px"><h3>${ic(P.gear)} データ
  <div class="row"><button class="btn" onclick="exportJSON()">JSONで書き出し</button><label class="btn" style="display:inline-flex;align-items:center">JSONを読み込み<input type="file" accept=".json,application/json" hidden onchange="importJSON(this.files[0])"></label><button class="btn" onclick="exportICS()">予定を .ics で書き出し</button></div>
  <p class="note">.ics はGoogleカレンダー・Outlook・iPhoneのカレンダーに取り込めます（繰り返し予定も含む）。取り込んだ側の通知機能でリマインドできます。</p>
  <p class="note">達成の写真は縮小してデータの中に保存されます。登録件数：やりたいこと ${wishes().length}件／予定 ${events().length}件／人 ${precs().length}件</p></div>
- ${mode==='local'?ghBox():''}`;
+ ${mode==='local'?`<div class="box" style="max-width:720px;margin-top:16px"><h3>🗂 端末内の自動バックアップ</h3>
+  <p class="note">1日1回（その日に最初に開いたとき）、その時点のデータを自動で保存します（直近${BK_KEEP}日分）。間違えて消したり変えたりしたときは、ここから戻せます。※アプリ自体を削除すると、これも消えます。端末の外にも残すには、下のGitHub連携かJSON書き出しをお使いください。</p>
+  <div id="bkList" class="note">読み込み中…</div></div>`+ghBox():''}`;
 function ghBox(){const at=GH.at?new Date(GH.at).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'—';
   return GH.token?`<div class="box" style="max-width:720px;margin-top:16px"><h3>☁ GitHubに自動バックアップ（接続中）</h3>
   <p class="note">保存先：${esc(GH.repo)}（非公開）／最終同期：${at}${GH.dirty?'（未送信の変更あり）':''}</p>
@@ -532,7 +566,7 @@ async function evToHold(id,od){const r=await ask('この予定を延期して「
   db.items.push({id:uid(),kind:'wish',title:e.title,status:'hold',horizon:'month',created:TODAY,hset:TODAY,holdReason:r,holdCount:1,reviewDate:ymd(addD(new Date(),7)),memo:[e.memo,memo].filter(Boolean).join('\n')});
   save();toast('保留に移しました',[['元に戻す','undo()']])}
 function planWish(wid,d){const w=get(wid);if(!w)return;snap();db.items.push({id:uid(),kind:'event',title:w.title,date:d,created:TODAY,memo:'やりたいことから'});save();toast(`${fmt(d)} に入れました`,[['元に戻す','undo()']])}
-function evFor(name){openForm(null,{kind:'event',person:name,title:name+'さんと',date:TODAY})}
+function evFor(name){openForm(null,{kind:'event',person:name,title:name+'と',date:TODAY})}
 function confetti(){if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;const b=document.createElement('div');b.className='cf';const C=['#5bb581','#f4a261','#f2d46b','#a8d6b3','#8cc8e6'];
   for(let i=0;i<30;i++){const s=document.createElement('i');s.style.cssText=`left:${50+(Math.random()-.5)*20}%;background:${C[i%5]};--x:${(Math.random()-.5)*420}px;--y:${-120-Math.random()*260}px;--r:${Math.random()*720}deg;animation-delay:${Math.random()*90}ms`;b.appendChild(s)}
   document.body.appendChild(b);setTimeout(()=>b.remove(),1500)}
@@ -564,6 +598,7 @@ document.getElementById('dq').innerHTML=[['今日',0],['明日',1],['今週末',
 function setDate(v){const n=new Date(),sat=addD(n,(6-n.getDay()+7)%7);frm.date.value=ymd(v==='sat'?sat:v==='sat7'?addD(sat,7):addD(n,+v))}
 function toggleKind(){const k=frm.kind.value||'wish',h=frm.status.value==='hold',rp=!!frm.repeat.value;
   frm.querySelectorAll('.w').forEach(e=>e.hidden=k!=='wish');frm.querySelectorAll('.e').forEach(e=>e.hidden=k!=='event');
+  document.getElementById('shareBtn').hidden=k!=='event';
   if(k==='wish')frm.querySelectorAll('.h').forEach(e=>e.hidden=!h);frm.querySelectorAll('.rp').forEach(e=>e.hidden=!rp)}
 function openForm(id,preset={}){if(swiped)return;closeMenu();editId=id||null;frm.reset();
   const it=id?get(id):{kind:tab==='week'?'event':'wish',horizon:'month',status:tab==='hold'?'hold':'active',date:tab==='week'?selDay:TODAY,...preset};if(!it)return;
@@ -591,10 +626,11 @@ frm.addEventListener('submit',ev=>{ev.preventDefault();
 function delCur(){const id=editId;dlg.close();if(id)delId(id)}
 
 document.getElementById('p_freq').innerHTML=FREQ.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');
-const PF=['name','birthday:p_bd','freq','likes','talk','gifts','memo'].map(s=>{const[k,id]=s.split(':');return[k,id||'p_'+k]});
+const PF=['name','sei','mei','seiK','meiK','birthday:p_bd','rel','contact','freq','likes','talk','gifts','memo'].map(s=>{const[k,id]=s.split(':');return[k,id||'p_'+k]});
 function openPerson(name){pEdit=name;const st=name?peopleStats().find(p=>p.name===name):null,r=st?.rec||{name:name||''};
   for(const[k,id]of PF)document.getElementById(id).value=r[k]||'';
-  document.getElementById('pT').textContent=name?name+'さん':'人を追加';
+  document.getElementById('pT').textContent=name||'人を追加';
+  document.getElementById('rels').innerHTML=[...new Set(['友人','家族','親戚','同僚','ゴルフ仲間',...precs().map(p=>p.rel).filter(Boolean)])].map(c=>`<option value="${esc(c)}">`).join('');
   document.getElementById('pDel').style.visibility=st?.rec?'visible':'hidden';
   document.getElementById('pHist').innerHTML=st?`<div class="sec" style="margin-top:14px">会った記録（${st.count}回）${st.next?'・次 '+fmt(st.next):''}</div>${st.hist.slice(-8).reverse().map(o=>`<div class="cm">${fmt(o.odate)} ${o.odate.slice(0,4)}　${esc(o.title)}</div>`).join('')||empty('まだありません')}
     <button class="btn sm" style="margin-top:8px" onclick="pdlg.close();evFor(pEdit)">この人との予定を入れる</button>`:'';
@@ -605,6 +641,21 @@ function savePerson(){const v={};for(const[k,id]of PF)v[k]=document.getElementBy
   if(!r){r={id:uid(),kind:'person',created:TODAY};db.items.push(r)}
   for(const[k]of PF){if(v[k])r[k]=v[k];else delete r[k]}
   pdlg.close();save();toast('保存しました',[['元に戻す','undo()']])}
+/* ---- 予定の共有用テキスト ---- */
+const sdlg=document.getElementById('sdlg');
+function pOut(n,mode,san){const r=precs().find(p=>p.name===n);if(mode==='nick'||!r?.sei)return n;return r.sei+(mode==='full'&&r.mei?' '+r.mei:'')+(san?'さん':'')}
+function shareUpd(){const f=Object.fromEntries(new FormData(frm)),mode=document.getElementById('sMode').value,san=document.getElementById('sSan').checked;
+  const ps=persons(f).map(n=>pOut(n,mode,san)),L=[`【${(f.title||'').trim()||'予定'}】`];
+  if(f.date)L.push(`日時：${fmtL(f.date)}${f.time?' '+f.time+(f.end?'〜'+f.end:''):''}`);
+  if(f.repeat)L.push(`繰り返し：${REPL[f.repeat]}${f.until?'（'+fmt(f.until)+'まで）':''}`);
+  if(f.place?.trim())L.push(`場所：${f.place.trim()}`);
+  if(ps.length)L.push(`参加者（${ps.length}名）：${ps.join('、')}`);
+  if(document.getElementById('sMemo').checked&&f.memo?.trim())L.push('',f.memo.trim());
+  document.getElementById('sOut').value=L.join('\n');document.getElementById('sSan').disabled=mode==='nick'}
+function openShare(){if(!frm.title.value.trim()){toast('タイトルを入れてください');return}
+  document.getElementById('sShare').hidden=!navigator.share;shareUpd();sdlg.showModal()}
+function shareCopy(){navigator.clipboard?.writeText(document.getElementById('sOut').value).then(()=>toast('コピーしました'),()=>toast('コピーできませんでした。文面を長押しして選択してください'))}
+function shareSend(){navigator.share({text:document.getElementById('sOut').value}).catch(()=>{})}
 function delPerson(){const r=precs().find(p=>p.name===pEdit);pdlg.close();if(r)delId(r.id)}
 
 function doneNote(id){const i=get(id);if(!i)return;dEdit=id;dPhoto=undefined;
@@ -671,7 +722,7 @@ function render(){
   document.getElementById('main').innerHTML=V[tab]();
   for(const k in keep){const i=document.getElementById(k);if(i)i.value=keep[k]}
   if(fid){const i=document.getElementById(fid);if(i){i.focus();try{i.setSelectionRange(...sel)}catch(_){}}}
-  document.querySelectorAll('.qa input').forEach(qaPrev)}
+  document.querySelectorAll('.qa input').forEach(qaPrev);if(tab==='data')bkList()}
 function go(k){tab=k;location.hash=k;closeMenu();render();scrollTo(0,0)}
 addEventListener('hashchange',()=>{let k=location.hash.slice(1);if(k==='done')k='review';if(V[k]&&k!==tab){tab=k;render()}});
 NARROW.addEventListener('change',render);
